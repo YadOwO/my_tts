@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# edge-tts 项目化管理 —— 极简版
+# 一个「项目」= 一条视频，自带 scripts/(文案) 和 output/(音频+字幕)
+#
+# 命令:
+#   ./tts new <项目名>            新建项目骨架
+#   ./tts build <项目名> [选项]   把该项目 scripts/*.txt 转成 output/ 的 mp3+srt
+#   ./tts build [选项]            构建所有项目
+#   ./tts list                   列出所有项目 + 进度
+#   ./tts help                   显示帮助
+#
+# build 选项:
+#   -v 音色    默认 zh-CN-XiaoxiaoNeural
+#   -r 语速    例如 +10% / -10%
+#   -f         强制重做（默认：已有同名 mp3 的跳过）
+#
+# 工作流:
+#   1) ./tts new 我的视频
+#   2) 把文案存成 projects/我的视频/scripts/01-开场.txt 等（数字前缀定顺序）
+#   3) ./tts build 我的视频
+#   4) 产物在 projects/我的视频/output/，拖进剪映即可
+
+set -euo pipefail
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+EDGE="$DIR/.venv/bin/edge-tts"
+ROOT="$DIR/projects"
+DEFAULT_VOICE="zh-CN-XiaoxiaoNeural"
+
+usage() { sed -n '2,27p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+
+# ---- 构建单个项目 ----
+build_one() {
+  local proj="$1" voice="$2" rate="$3" force="$4"
+  local pdir="$ROOT/$proj"
+  local sdir="$pdir/scripts" odir="$pdir/output"
+
+  if [[ ! -d "$pdir" ]]; then
+    echo "❌ 项目不存在: $proj（先 ./tts new $proj）" >&2
+    return 1
+  fi
+  mkdir -p "$odir"
+
+  shopt -s nullglob
+  local files=("$sdir"/*.txt)
+  shopt -u nullglob
+  if [[ ${#files[@]} -eq 0 ]]; then
+    echo "⚠️  [$proj] scripts/ 里没有 .txt 文案，跳过"
+    return 0
+  fi
+
+  echo "🎬 [$proj] ${#files[@]} 段，音色=$voice${rate:+，语速=$rate}"
+  local ok=0 skip=0 fail=0
+  for f in "${files[@]}"; do
+    local name; name="$(basename "$f" .txt)"
+    local mp3="$odir/$name.mp3" srt="$odir/$name.srt"
+
+    if [[ -z "$force" && -f "$mp3" ]]; then
+      echo "  ⏭️  跳过(已存在): $name"
+      skip=$((skip+1)); continue
+    fi
+    local text; text="$(cat "$f")"
+    if [[ -z "${text// /}" ]]; then
+      echo "  ⚠️  空文件跳过: $name"; skip=$((skip+1)); continue
+    fi
+
+    local args=(--voice "$voice" --text "$text" --write-media "$mp3" --write-subtitles "$srt")
+    [[ -n "$rate" ]] && args+=(--rate="$rate")
+    if "$EDGE" "${args[@]}"; then
+      echo "  ✅ $name → $name.mp3 + $name.srt"; ok=$((ok+1))
+    else
+      echo "  ❌ 失败: $name"; fail=$((fail+1))
+    fi
+  done
+  echo "  小计: 成功 ${ok}，跳过 ${skip}，失败 ${fail}"
+}
+
+# ---- 子命令 ----
+cmd="${1:-help}"; shift || true
+
+case "$cmd" in
+  new)
+    proj="${1:-}"
+    [[ -z "$proj" ]] && { echo "用法: ./tts new <项目名>" >&2; exit 1; }
+    pdir="$ROOT/$proj"
+    [[ -d "$pdir" ]] && { echo "⚠️  项目已存在: $proj" >&2; exit 1; }
+    mkdir -p "$pdir/scripts" "$pdir/output"
+    echo "✅ 已建项目: $pdir"
+    echo "   下一步: 把文案存成 $pdir/scripts/01-标题.txt（数字前缀定顺序）"
+    echo "   然后:   ./tts build $proj"
+    ;;
+
+  build)
+    voice="$DEFAULT_VOICE"; rate=""; force=""; proj=""
+    # 第一个非选项参数当项目名
+    if [[ "${1:-}" != "" && "${1:0:1}" != "-" ]]; then proj="$1"; shift; fi
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        -v) voice="$2"; shift 2;;
+        -r) rate="$2"; shift 2;;
+        -f|--force) force="yes"; shift;;
+        *) echo "未知选项: $1" >&2; exit 1;;
+      esac
+    done
+
+    if [[ -n "$proj" ]]; then
+      build_one "$proj" "$voice" "$rate" "$force"
+    else
+      # 构建所有项目
+      shopt -s nullglob
+      projs=("$ROOT"/*/)
+      shopt -u nullglob
+      [[ ${#projs[@]} -eq 0 ]] && { echo "⚠️  还没有项目（./tts new <名>）"; exit 0; }
+      echo "🏗️  构建全部 ${#projs[@]} 个项目"
+      echo "=========================================="
+      for p in "${projs[@]}"; do
+        build_one "$(basename "$p")" "$voice" "$rate" "$force"
+      done
+    fi
+    ;;
+
+  list|ls)
+    shopt -s nullglob
+    projs=("$ROOT"/*/)
+    shopt -u nullglob
+    [[ ${#projs[@]} -eq 0 ]] && { echo "（还没有项目，用 ./tts new <名> 创建）"; exit 0; }
+    printf "%-28s %-8s %-8s\n" "项目" "文案数" "已生成"
+    printf "%-28s %-8s %-8s\n" "----" "-----" "-----"
+    for p in "${projs[@]}"; do
+      name="$(basename "$p")"
+      shopt -s nullglob
+      txts=("$p"scripts/*.txt); mp3s=("$p"output/*.mp3)
+      shopt -u nullglob
+      printf "%-28s %-8s %-8s\n" "$name" "${#txts[@]}" "${#mp3s[@]}"
+    done
+    ;;
+
+  help|-h|--help) usage;;
+  *) echo "未知命令: $cmd" >&2; echo; usage; exit 1;;
+esac

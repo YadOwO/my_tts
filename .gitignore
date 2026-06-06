@@ -1,0 +1,9 @@
+# Python 虚拟环境（机器相关，用 uv venv && uv pip install edge-tts 重建）
+.venv/
+__pycache__/
+
+# 生成的音频/字幕产物（可由 scripts/ 里的文案用 ./tts build 重新生成）
+projects/*/output/
+
+# macOS
+.DS_Store
